@@ -105,14 +105,14 @@ class PlainTimerJourneyTest {
         composeRule.onNodeWithTag("tab_history").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000) {
             runCatching {
-                composeRule.onNodeWithTag("today_total").assertTextContains("25 min")
+                composeRule.onNodeWithTag("today_total").assertTextContains("25 min", substring = true)
                 true
             }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("today_total").assertTextContains("25 min")
-        composeRule.onNodeWithTag("today_total").assertTextContains("1 session")
-        composeRule.onNodeWithTag("week_total").assertTextContains("25 min")
-        composeRule.onNodeWithTag("session_row").assertTextContains("25 min")
+        composeRule.onNodeWithTag("today_total").assertTextContains("25 min", substring = true)
+        composeRule.onNodeWithTag("today_total").assertTextContains("1 session", substring = true)
+        composeRule.onNodeWithTag("week_total").assertTextContains("25 min", substring = true)
+        composeRule.onNodeWithTag("session_row").assertTextContains("25 min", substring = true)
 
         // Change Focus from 25 to 1 minute in Settings and save it.
         composeRule.onNodeWithTag("tab_settings").performClick()
@@ -128,8 +128,8 @@ class PlainTimerJourneyTest {
 
         // Settings -> About shows version 1.0.0 build 1 and the update check.
         composeRule.onNodeWithTag("open_about").performScrollTo().performClick()
-        composeRule.onNodeWithTag("version_text").assertTextContains("1.0.0")
-        composeRule.onNodeWithTag("version_text").assertTextContains("build 1")
+        composeRule.onNodeWithTag("version_text").assertTextContains("1.0.0", substring = true)
+        composeRule.onNodeWithTag("version_text").assertTextContains("build 1", substring = true)
         composeRule.onNodeWithTag("check_update").assertExists()
         composeRule.onNodeWithTag("back_button").performClick()
 
