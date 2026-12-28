@@ -1,0 +1,214 @@
+name: Android APK
+
+# A green push to main publishes a new release tagged v<version> when that tag does not
+# exist yet, then updates the android-latest catch-up release with the same APK.
+# An existing version tag is never changed or overwritten. Bump versionName and
+# versionCode for every new release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Unit tests, lint and debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Unit tests, lint and build
+        run: gradle testDebugUnitTest lintDebug assembleDebug --no-daemon --console=plain
+
+      - name: Read app version
+        id: version
+        run: |
+          version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          test -n "$version_name"
+          test -n "$version_code"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+
+      - name: Collect APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "plain-timer-${{ steps.version.outputs.name }}-debug.apk"
+          ls -l "plain-timer-${{ steps.version.outputs.name }}-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plain-timer-apk
+          path: plain-timer-${{ steps.version.outputs.name }}-debug.apk
+          if-no-files-found: error
+          retention-days: 90
+
+  emulator:
+    name: Emulator UI journey
+    needs: build
+    # The Android emulator action is supported on the 24.04 runner image.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plain-timer-apk
+          path: apk
+
+      - name: Run emulator UI tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/emulator-test.sh
+
+  publish:
+    name: Publish release
+    needs: [build, emulator]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plain-timer-apk
+          path: dist
+
+      - name: Read app version
+        id: version
+        run: |
+          version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          test -n "$version_name"
+          test -n "$version_code"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+
+      # Never move or overwrite an existing version tag. A new version needs a bump of
+      # versionName (and versionCode) in app/build.gradle.kts.
+      - name: Check release tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag v${VERSION} already exists. This version will not be published or changed again."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish versioned release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ steps.version.outputs.code }}
+        run: |
+          cat > release-notes.md <<EOF
+          Version ${VERSION} · build ${BUILD}
+
+          Plain Timer ${VERSION} is the first release: a focus timer that is just a timer.
+
+          What is new:
+          - Focus, short break and long break phases with a large mm:ss countdown and cycle dots.
+          - Start, Pause, Stop and reset, and Skip. Auto-start the next phase is off by default.
+          - Focus 25 minutes, short break 5, long break 15, long break after 4 focus sessions. Each length is editable from 1 to 180 minutes.
+          - An ongoing-notification foreground service and a wall-clock end time keep the timer on time with the screen off and the phone locked. The finished notification plays the chosen chime or bell and can vibrate.
+          - The running timer is saved on the phone and restored after process death and reboot.
+          - History lists finished focus sessions with date, time and length, plus totals for today and this week. Breaks are not saved.
+          - Calm Material 3 design. No account, ads, streaks, share prompts, analytics, AI or server. All data stays on the phone.
+          - Sound, vibration and keep-screen-on choices, plus JSON backup export.
+          - About with a daily GitHub update check, APK signature check and Android installer hand-off. What's new reads the bundled changelog offline.
+          - Android 8.0 (API 26) and newer.
+
+          APK: plain-timer-${VERSION}-debug.apk (versionName ${VERSION}, versionCode ${BUILD}, commit ${{ github.sha }}).
+
+          Not in this build: home screen widget, accounts, cloud sync, ads or analytics. Sources and phone test steps are in the README and CHANGELOG.md.
+          EOF
+          gh release create "v${VERSION}" "dist/plain-timer-${VERSION}-debug.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Plain Timer ${VERSION}" \
+            --latest \
+            --notes-file release-notes.md
+
+      # Older installs look at the android-latest page to catch up. It is updated only
+      # when a new versioned release is created. The in-app updater reads the newest
+      # versioned release first.
+      - name: Update android-latest release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ steps.version.outputs.code }}
+        run: |
+          cat > latest-notes.md <<EOF
+          Version ${VERSION} · build ${BUILD}
+
+          This page points at the newest APK: Plain Timer ${VERSION}, build ${BUILD} (commit ${{ github.sha }}).
+
+          The APK file is named plain-timer-${VERSION}-debug.apk.
+          The versioned release for this build is tagged v${VERSION}.
+          EOF
+          if gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload android-latest "dist/plain-timer-${VERSION}-debug.apk" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            # Keep exactly one APK asset on android-latest. Remove older APK names after
+            # the new one is uploaded, so the catch-up page never has two APKs at once.
+            for asset in $(gh release view android-latest --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name' | grep -v "^plain-timer-${VERSION}-debug.apk$" || true); do
+              gh release delete-asset android-latest "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            done
+            gh release edit android-latest \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Plain Timer — Android APK" \
+              --notes-file latest-notes.md
+          else
+            gh release create android-latest "dist/plain-timer-${VERSION}-debug.apk" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Plain Timer — Android APK" \
+              --latest=false \
+              --notes-file latest-notes.md
+          fi
